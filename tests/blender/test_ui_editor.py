@@ -66,6 +66,21 @@ def test():
     with bpy.context.temp_override(**H.window_context()):
         bpy.ops.screen.screenshot(filepath=SHOT)
 
+    # ---- a 34 px line: the pair is flagged and drawn dashed (screenshot for a visual check)
+    w, h = props.image.size
+    p = np.array([lines_before[0] * w, lines_before[1] * h])
+    q = np.array([lines_before[2] * w, lines_before[3] * h])
+    mid, d = (p + q) / 2, (q - p) / np.linalg.norm(q - p)
+    short = list(lines_before)
+    short[0:4] = [*(mid - d * 17) / (w, h), *(mid + d * 17) / (w, h)]
+    props.lines = short
+    H.check(props.weak_pair == 0, f"short line not flagged: {props.line_warning!r}")
+    redraw()
+    with bpy.context.temp_override(**H.window_context()):
+        bpy.ops.screen.screenshot(filepath=SHOT.replace(".png", "_weak.png"))
+    props.lines = lines_before
+    H.check(props.weak_pair == -1, "warning not cleared")
+
     # ---- dragging an endpoint (same path as the gizmo setter) rotates camera A live
     u, v = editor.get_point(bpy.context.scene, 0)
     editor.set_point(bpy.context.scene, 0, u, v + 0.03)

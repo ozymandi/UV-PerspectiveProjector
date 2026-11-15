@@ -65,6 +65,15 @@ for p in [(0.5, 2.0, 0.0), (0.5, 3.2, 0.0), (-0.1, 2.0, 0.0), (1.0, 5.0, 1.0)]:
     want = synth.project(p)
     H.check(np.abs(got - want).max() < 6.0, f"{p}: {got} vs {want}")
 
+# the focal from the known size is kept while the lines are tested: far apart verticals do not warn
+kept = list(props.lines)
+wide = list(kept)
+wide[8:16] = [0.1, 0.15, 0.1, 0.85, 0.9, 0.15, 0.9, 0.85]
+props.lines = wide
+H.check(props.focal_source == "known size", f"focal source {props.focal_source}")
+H.check(props.weak_pair == -1, f"good one-point lines warned: {props.weak_pair} {props.line_warning!r}")
+props.lines = kept
+
 # without the known size the same photo falls back to EXIF
 props.size_enabled = False
 H.check(props.focal_source == "EXIF test", f"fallback source {props.focal_source}")

@@ -40,7 +40,7 @@ class PP_OT_load_photo(bpy.types.Operator, ImportHelper):
         try:
             props.image = img
             props.calibrated = False
-            props.status = f"Loaded {img.size[0]} x {img.size[1]}"
+            calibration.set_message(props, f"Loaded {img.size[0]} x {img.size[1]}")
             props.confidence = 0.0
             calibration.read_exif(props)
         finally:
@@ -76,12 +76,13 @@ class PP_OT_calibrate(bpy.types.Operator):
         ok = calibration.reapply(scene)
 
         if confident and ok:
-            props.status = f"Calibrated automatically (confidence {props.confidence:.0%})"
+            calibration.set_message(props, f"Calibrated automatically (confidence {props.confidence:.0%})")
             self.report({"INFO"}, props.status)
             return {"FINISHED"}
 
-        props.status = ("Automatic detection was not confident "
-                        f"({props.confidence:.0%}); adjust the lines")
+        calibration.set_message(props, "Automatic detection was not confident "
+                                f"({props.confidence:.0%}); adjust the lines")
+        props.solve_failed = not ok  # unsolvable seed lines: still an error until they solve
         self.report({"WARNING"}, props.status)
         if self.open_editor:
             editor.start_editing(context)

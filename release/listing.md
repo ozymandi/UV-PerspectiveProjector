@@ -59,6 +59,10 @@ Turn a single photo into a camera-matched 3D set in three clicks, without leavin
 
 Source code, tests and documentation: https://github.com/ozymandi/UV-PerspectiveProjector
 
+## Version notes (1.3.1)
+
+- The website link in the extension now opens the product page on Superhive. No functional changes.
+
 ## Version notes (1.3.0)
 
 - New Blockout panel: build floor, walls, boxes and ceilings by clicking on the photo in the projection camera's view, ready for Project and Remap.

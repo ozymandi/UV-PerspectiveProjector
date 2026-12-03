@@ -59,9 +59,12 @@ Turn a single photo into a camera-matched 3D set in three clicks, without leavin
 
 Source code, tests and documentation: https://github.com/ozymandi/UV-PerspectiveProjector
 
-## Version notes (1.3.1)
+## Version notes (1.4.0)
 
-- The website link in the extension now opens the product page on Superhive. No functional changes.
+- Warning for unstable vanishing lines: the Camera panel names the pair and says how to fix it (a longer edge, or lines farther apart), and the pair is drawn dashed over the photo.
+- Calibration errors disappear as soon as the lines can be solved again.
+- Automatic calibration no longer places both lines of a pair on one straight edge, such as a horizon.
+- The website link in the extension now opens the product page on Superhive.
 
 ## Version notes (1.3.0)
 

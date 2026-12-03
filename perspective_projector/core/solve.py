@@ -300,6 +300,104 @@ def solve_from_lines(pairs, axes, width, height, focal_px=None, pp=None) -> Solu
         raise
 
 
+# ---------------------------------------------------------------- input stability
+
+# Endpoints are moved by this share of the image diagonal (~2 px at 4000 px).
+STABILITY_JITTER = 0.0005
+# Over these the pair is reported as unstable (tuned in tests/data/README.md).
+STABILITY_MAX_ROTATION_DEG = 3.0
+STABILITY_MAX_FOCAL_CHANGE = 0.30
+# A line shorter than this share of the image diagonal is called "too short".
+SHORT_LINE = 0.05
+
+
+@dataclass
+class PairStability:
+    rotation_deg: float  # largest turn of the camera when this pair's endpoints move
+    focal_change: float  # largest relative focal change (0 when the focal is given)
+    failed: bool  # some nudge made the lines unsolvable
+
+    @property
+    def score(self) -> float:
+        """>= 1 means unstable."""
+        if self.failed:
+            return float("inf")
+        return max(self.rotation_deg / STABILITY_MAX_ROTATION_DEG,
+                   self.focal_change / STABILITY_MAX_FOCAL_CHANGE)
+
+    @property
+    def unstable(self) -> bool:
+        return self.score >= 1.0
+
+
+def axes_angle_deg(m_a, m_b) -> float:
+    """Largest angle between matching axes of two rotations, ignoring the axis sign.
+
+    The sign is a convention (a vanishing point crossing infinity flips it), not a change
+    of what the camera sees along that axis.
+    """
+    dots = [abs(float(np.dot(m_a[:, i], m_b[:, i]))) for i in range(3)]
+    return float(np.degrees(np.arccos(np.clip(min(dots), -1.0, 1.0))))
+
+
+def line_stability(pairs, axes, width, height, focal_px=None, fallback_focal_px=None):
+    """How much the solve moves when each endpoint is nudged across its line.
+
+    ``pairs`` / ``axes`` hold two pairs, or three with the optional third one; the principal
+    point (lens shift) is found again for every nudge, as in the real solve. ``focal_px`` / ``fallback_focal_px`` mirror how the caller solves: a given focal, or a
+    focal used only when the lines leave it undetermined (known size, EXIF). Returns one
+    ``PairStability`` per pair. Raises ``CalibrationError`` if the unperturbed lines fail.
+    """
+
+    def _solve(lines):
+        pp, _ = principal_point_for(lines, axes, width, height)
+        try:
+            return solve_from_lines(lines[:2], axes[:2], width, height, focal_px=focal_px, pp=pp), False
+        except CalibrationError as exc:
+            if focal_px is not None or not fallback_focal_px or "focal" not in str(exc):
+                raise
+            return solve_from_lines(lines[:2], axes[:2], width, height, focal_px=fallback_focal_px, pp=pp), True
+
+    base, base_fallback = _solve(pairs)
+    delta = STABILITY_JITTER * float(np.hypot(width, height))
+    focal_from_lines = focal_px is None and not base_fallback
+    out = []
+    for pi in range(len(pairs)):
+        rot, foc, failed = 0.0, 0.0, False
+        for li in range(2):
+            p, q = (np.asarray(x, dtype=float) for x in pairs[pi][li])
+            d = q - p
+            n = np.array([-d[1], d[0]]) / (np.linalg.norm(d) + 1e-12)
+            for end in range(2):
+                for sign in (-1.0, 1.0):
+                    moved = [[list(map(tuple, line)) for line in pair] for pair in pairs]
+                    moved[pi][li][end] = tuple((p if end == 0 else q) + sign * delta * n)
+                    try:
+                        sol, used_fallback = _solve(moved)
+                    except CalibrationError:
+                        failed = True
+                        continue
+                    rot = max(rot, axes_angle_deg(base.rotation, sol.rotation))
+                    if focal_from_lines and not used_fallback:
+                        foc = max(foc, abs(sol.focal_px - base.focal_px) / base.focal_px)
+        out.append(PairStability(rot, foc, failed))
+    return out
+
+
+def line_warning(pairs, stability, width, height):
+    """``(pair, cause)`` for the worst unstable pair, or None.
+
+    cause is "short" (a line under ``SHORT_LINE`` of the diagonal) or "spread"
+    (the lines are close to parallel and to each other).
+    """
+    worst = max(range(len(stability)), key=lambda i: stability[i].score)
+    if not stability[worst].unstable:
+        return None
+    limit = SHORT_LINE * float(np.hypot(width, height))
+    short = any(np.hypot(q[0] - p[0], q[1] - p[1]) < limit for p, q in pairs[worst])
+    return worst, ("short" if short else "spread")
+
+
 # ---------------------------------------------------------------- position / scale
 
 

@@ -25,7 +25,7 @@ class PP_PT_main(bpy.types.Panel):
         layout.operator("perspective_projector.calibrate", icon="CAMERA_DATA")
         if props.status:
             box = layout.box()
-            box.label(text=props.status, icon="ERROR" if props.invalid_pair >= 0 else "INFO")
+            box.label(text=props.status, icon="ERROR" if props.solve_failed else "INFO")
             if props.invalid_pair >= 0:
                 box.label(text=f"Line pair {props.invalid_pair + 1} is invalid")
 
@@ -57,6 +57,10 @@ class PP_PT_camera(bpy.types.Panel):
         sub = row.row()
         sub.enabled = props.pair2_enabled
         sub.label(text=f"Pair 3: {axis3}" if axis3 else "Pair 3: -")
+        if props.weak_pair >= 0:
+            box = layout.box()
+            box.label(text=f"Pair {props.weak_pair + 1} is unstable", icon="ERROR")
+            box.label(text=props.line_warning)
         layout.operator("perspective_projector.swap_xy", icon="ARROW_LEFTRIGHT")
 
         col = layout.column(align=True)

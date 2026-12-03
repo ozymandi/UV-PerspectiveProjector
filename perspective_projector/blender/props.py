@@ -82,7 +82,10 @@ class PP_Calibration(bpy.types.PropertyGroup):
     # reporting
     confidence: bpy.props.FloatProperty(default=0.0)
     status: bpy.props.StringProperty(default="")
+    solve_failed: bpy.props.BoolProperty(default=False)  # status holds a solve error
     invalid_pair: bpy.props.IntProperty(default=-1)
+    weak_pair: bpy.props.IntProperty(default=-1)  # pair whose lines give an unstable camera
+    line_warning: bpy.props.StringProperty(default="")  # how to fix weak_pair
     lock_updates: bpy.props.BoolProperty(default=False)
     editing: bpy.props.BoolProperty(default=False, name="Editing lines")
 

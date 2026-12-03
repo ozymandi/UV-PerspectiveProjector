@@ -57,6 +57,19 @@ def third_axis(props):
     return rest[0] if len(rest) == 1 else None
 
 
+def active_pairs(props, w, h):
+    """(line pairs in pixels, their axes) used by the solve: two, or three with the third pair on."""
+    pairs = line_pairs_px(props, w, h)
+    axes = [props.pair0_axis, props.pair1_axis]
+    if props.pair2_enabled:
+        axis3 = third_axis(props)
+        if axis3 is None:
+            raise solve.CalibrationError("pairs 1 and 2 need two different axes before a third pair", 1)
+        pairs.append(third_pair_px(props, w, h))
+        axes.append(axis3)
+    return pairs, axes
+
+
 # ---------------------------------------------------------------- solving
 
 
@@ -89,15 +102,8 @@ def solve_state(props):
     if img is None:
         raise solve.CalibrationError("load a photo first")
     w, h = image_size(img)
-    pairs = line_pairs_px(props, w, h)
-    axes = (props.pair0_axis, props.pair1_axis)
-    all_pairs, all_axes = list(pairs), list(axes)
-    if props.pair2_enabled:
-        axis3 = third_axis(props)
-        if axis3 is None:
-            raise solve.CalibrationError("pairs 1 and 2 need two different axes before a third pair", 1)
-        all_pairs.append(third_pair_px(props, w, h))
-        all_axes.append(axis3)
+    all_pairs, all_axes = active_pairs(props, w, h)
+    pairs, axes = all_pairs[:2], all_axes[:2]
     pp, shift_kind = solve.principal_point_for(all_pairs, all_axes, w, h)
     size = known_size_px(props, w, h) if props.size_enabled else None
     size_height = None
@@ -217,6 +223,43 @@ def apply_placeholder(scene):
     return apply_solution(scene, sol, (0.0, 0.0, props.camera_height), img)
 
 
+LINE_HINTS = {
+    "short": "A line is too short: use a longer edge",
+    "spread": "Lines too close: put them far apart",
+}
+
+
+def update_line_warning(props, sol):
+    """Store which pair (if any) gives an unstable camera; ``sol`` is the current solution.
+
+    The lines are re-solved the way ``solve_state`` does it (third pair, lens shift, focal order).
+    A focal length that does not come from the lines (known size, EXIF) is kept while they move.
+    """
+    props.weak_pair, props.line_warning = -1, ""
+    w, h = image_size(props.image)
+    focal = fallback = None
+    if props.focal_mode == "MANUAL":
+        focal = manual_focal_px(props, w, h)
+    elif sol.focal_source != "vanishing points" or props.size_enabled:
+        fallback = sol.focal_px
+    else:
+        fallback = props.exif_focal_px or None
+    try:
+        pairs, axes = active_pairs(props, w, h)
+        stability = solve.line_stability(pairs, axes, w, h, focal_px=focal, fallback_focal_px=fallback)
+    except solve.CalibrationError:
+        return
+    found = solve.line_warning(pairs, stability, w, h)
+    if found:
+        props.weak_pair, props.line_warning = found[0], LINE_HINTS[found[1]]
+
+
+def set_message(props, text):
+    """Status line text from an operator; a later successful solve keeps it."""
+    props.status = text
+    props.solve_failed = False
+
+
 def reapply(scene):
     """Solve from the stored state and update camera A. Returns True on success."""
     props = scene.perspective_projector
@@ -224,12 +267,18 @@ def reapply(scene):
         sol, loc, source, height = solve_state(props)
     except solve.CalibrationError as exc:
         props.status = str(exc)
+        props.solve_failed = True
         props.invalid_pair = exc.pair if exc.pair is not None else -1
+        props.weak_pair, props.line_warning = -1, ""
         if camera_a(scene) is None:
             # no earlier valid camera to keep: create a placeholder so the editor can show
             # the photo and the lines through camera A
             apply_placeholder(scene)
         return False
+    update_line_warning(props, sol)
+    if props.solve_failed:  # the inputs solve again: drop the old error
+        props.status = ""
+        props.solve_failed = False
     props.invalid_pair = -1
     props.focal_source = source
     props.shift_source = sol.shift
@@ -282,19 +331,35 @@ def _snap_segment(seg, vp):
     return np.concatenate([mid - d * half, mid + d * half])
 
 
-def _pick_two(seg, idx):
-    """Two long, well separated inlier segments."""
+SEED_POOL = 30  # longest inliers considered for the second line
+SEED_MIN_SEPARATION = 0.05  # of the image diagonal, across the first line
+
+
+def _pick_two(seg, idx, diagonal):
+    """Two long inlier segments on clearly different image lines.
+
+    The second segment is scored by its distance *across* the first segment's line times
+    its length, so two pieces of one straight edge (e.g. a horizon) are never paired.
+    """
     idx = list(idx)
     lengths = np.hypot(seg[idx, 2] - seg[idx, 0], seg[idx, 3] - seg[idx, 1])
     order = [idx[i] for i in np.argsort(-lengths)]
     first = order[0]
-    mid0 = (seg[first, :2] + seg[first, 2:]) / 2.0
-    best, best_score = order[1], -1.0
-    for j in order[1:12]:
+    p, q = seg[first, :2], seg[first, 2:]
+    normal = np.array([-(q - p)[1], (q - p)[0]]) / (np.linalg.norm(q - p) + 1e-12)
+    best, best_score = None, -1.0
+    for j in order[1:SEED_POOL]:
         mid = (seg[j, :2] + seg[j, 2:]) / 2.0
-        score = np.linalg.norm(mid - mid0) * np.hypot(*(seg[j, 2:] - seg[j, :2]))
+        across = abs(float(np.dot(mid - p, normal)))
+        if across < SEED_MIN_SEPARATION * diagonal:
+            continue
+        score = across * np.hypot(*(seg[j, 2:] - seg[j, :2]))
         if score > best_score:
             best, best_score = j, score
+    if best is None:  # every candidate lies on the first line: old midpoint-distance rule
+        mid0 = (p + q) / 2.0
+        best = max(order[1:12], key=lambda j: np.linalg.norm((seg[j, :2] + seg[j, 2:]) / 2.0 - mid0)
+                   * np.hypot(*(seg[j, 2:] - seg[j, :2])))
     return first, best
 
 
@@ -306,7 +371,7 @@ def lines_from_detection(det):
         k = solve.AXES.index(axis)
         idx = det.inliers[k]
         if len(idx) >= 2:
-            a, b = _pick_two(det.segments, idx)
+            a, b = _pick_two(det.segments, idx, float(np.hypot(det.width, det.height)))
             segs = [_snap_segment(det.segments[s], det.vps[k]) for s in (a, b)]
         else:
             segs = _guide_segments(det.vps[k], det.width, det.height)

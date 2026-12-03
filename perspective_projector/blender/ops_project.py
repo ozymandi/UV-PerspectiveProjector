@@ -32,7 +32,7 @@ class PP_OT_project(bpy.types.Operator):
             self.report({"WARNING"}, msg)
         else:
             self.report({"INFO"}, msg)
-        scene.perspective_projector.status = msg
+        calibration.set_message(scene.perspective_projector, msg)
         return {"FINISHED"}
 
 
@@ -68,7 +68,7 @@ class PP_OT_remap(bpy.types.Operator):
         msg = f"Remapped {', '.join(done)}" if done else "Nothing remapped"
         if skipped:
             msg += f"; skipped (no projection): {', '.join(skipped)}"
-        props.status = msg
+        calibration.set_message(props, msg)
         self.report({"WARNING"} if skipped else {"INFO"}, msg)
         return {"FINISHED"}
 

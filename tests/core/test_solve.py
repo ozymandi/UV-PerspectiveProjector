@@ -214,3 +214,148 @@ def test_level_solution_is_a_level_camera_looking_along_y():
     assert np.allclose(sol.rotation[:, 2], [0, 1, 0])   # world Z -> up
     with pytest.raises(solve.CalibrationError):
         solve.level_solution(3000, 4000, 0)
+
+
+# ---------------------------------------------------------------- input stability
+
+
+def _toward(cam, axis, start, length):
+    """Image segment from ``start`` (px) towards ``cam``'s vanishing point of ``axis``."""
+    vp = cam.vp(axis)
+    start = np.asarray(start, dtype=float)
+    d = vp[:2] / vp[2] - start if abs(vp[2]) > 1e-12 else vp[:2]
+    if abs(vp[2]) > 1e-12 and vp[2] < 0:
+        d = -d
+    d = d / np.linalg.norm(d)
+    return (tuple(start), tuple(start + d * length))
+
+
+# a Chicago-like aerial frame: 3465 x 2131, pitched down
+AERIAL = dict(width=3465, height=2131, focal_px=5000, yaw_deg=-30, pitch_deg=-12)
+
+
+def _good_pairs(cam):
+    """Long lines spread across the frame: X along the bottom and middle, Z left and right."""
+    w, h = cam.width, cam.height
+    x_pair = [_toward(cam, 0, (0.05 * w, 0.85 * h), 0.5 * w), _toward(cam, 0, (0.05 * w, 0.45 * h), 0.5 * w)]
+    z_pair = [_toward(cam, 2, (0.1 * w, 0.2 * h), 0.6 * h), _toward(cam, 2, (0.9 * w, 0.2 * h), 0.6 * h)]
+    return [x_pair, z_pair]
+
+
+def test_stability_good_lines_are_stable():
+    cam = SynthCamera(**AERIAL)
+    pairs = _good_pairs(cam)
+    st = solve.line_stability(pairs, ("X", "Z"), cam.width, cam.height)
+    assert all(not s.unstable for s in st), st
+    assert all(s.rotation_deg < 1.0 for s in st)
+    assert solve.line_warning(pairs, st, cam.width, cam.height) is None
+
+
+def test_stability_short_line_is_flagged():
+    cam = SynthCamera(**AERIAL)
+    pairs = _good_pairs(cam)
+    w, h = cam.width, cam.height
+    pairs[0][1] = _toward(cam, 0, (0.2 * w, 0.31 * h), 34.0)  # the 34 px line from the aerial photo
+    st = solve.line_stability(pairs, ("X", "Z"), w, h)
+    assert st[0].unstable, st
+    assert solve.line_warning(pairs, st, w, h) == (0, "short")
+
+
+def test_stability_close_near_parallel_verticals_are_flagged():
+    cam = SynthCamera(**AERIAL)
+    pairs = _good_pairs(cam)
+    w, h = cam.width, cam.height
+    # two neighbouring verticals ~400 px apart on the right, ~640 px long (like the aerial photo)
+    pairs[1] = [_toward(cam, 2, (2600, 1330), 640), _toward(cam, 2, (3000, 540), 640)]
+    st = solve.line_stability(pairs, ("X", "Z"), w, h)
+    assert st[1].unstable, st
+    assert solve.line_warning(pairs, st, w, h) == (1, "spread")
+
+
+def test_stability_parallel_verticals_with_given_focal_are_stable():
+    cam = SynthCamera(width=4000, height=3000, focal_px=3000, yaw_deg=-35, pitch_deg=0)
+    w, h = cam.width, cam.height
+    x_pair = [_toward(cam, 0, (0.05 * w, 0.85 * h), 0.5 * w), _toward(cam, 0, (0.05 * w, 0.3 * h), 0.5 * w)]
+    z_pair = [((0.1 * w, 0.2 * h), (0.1 * w, 0.8 * h)), ((0.9 * w, 0.2 * h), (0.9 * w, 0.8 * h))]
+    pairs = [x_pair, z_pair]
+    st = solve.line_stability(pairs, ("X", "Z"), w, h, focal_px=cam.f)
+    assert all(not s.unstable for s in st), st
+    assert all(s.focal_change == 0.0 for s in st)
+    # same lines with the focal only as an EXIF fallback: also stable
+    st = solve.line_stability(pairs, ("X", "Z"), w, h, fallback_focal_px=cam.f)
+    assert all(not s.unstable for s in st), st
+
+
+def test_stability_raises_on_invalid_lines():
+    cam = SynthCamera(**AERIAL)
+    pairs = _good_pairs(cam)
+    pairs[1] = [((100, 100), (100, 900)), ((300, 100), (300, 900))]  # parallel, no focal
+    with pytest.raises(solve.CalibrationError):
+        solve.line_stability(pairs, ("X", "Z"), cam.width, cam.height)
+
+
+def test_stability_is_fast_enough_for_dragging():
+    import os
+    import time
+
+    cam = SynthCamera(width=4000, height=3000, focal_px=3000, yaw_deg=-35, pitch_deg=-14)
+    pairs = _good_pairs(cam)
+    solve.line_stability(pairs, ("X", "Z"), cam.width, cam.height)  # warm up
+    t0 = time.perf_counter()
+    for _ in range(100):
+        solve.line_stability(pairs, ("X", "Z"), cam.width, cam.height)
+    mean_ms = (time.perf_counter() - t0) * 10.0
+    print(f"line_stability mean {mean_ms:.2f} ms")
+    assert mean_ms < 5.0 * float(os.environ.get("PP_TIME_FACTOR", "1"))
+
+
+# ---- stability with the third pair and lens shift
+
+
+def _wide_three_pairs(cam):
+    """X from the left, Y from the right, Z near both sides: long lines far apart."""
+    w, h = cam.width, cam.height
+    return [[_toward(cam, 0, (0.05 * w, 0.85 * h), 0.5 * w), _toward(cam, 0, (0.05 * w, 0.35 * h), 0.5 * w)],
+            [_toward(cam, 1, (0.95 * w, 0.85 * h), 0.5 * w), _toward(cam, 1, (0.95 * w, 0.35 * h), 0.5 * w)],
+            [_toward(cam, 2, (0.1 * w, 0.2 * h), 0.6 * h), _toward(cam, 2, (0.9 * w, 0.2 * h), 0.6 * h)]]
+
+
+THREE_VP = dict(width=4000, height=3000, focal_px=2400, yaw_deg=-40, pitch_deg=-25, pp=(2240.0, 1200.0))
+LEVEL_SHIFTED = dict(width=4000, height=3000, focal_px=2800, yaw_deg=-35, pitch_deg=0, pp=(2000.0, 1050.0))
+
+
+@pytest.mark.parametrize("camera", [THREE_VP, LEVEL_SHIFTED])
+def test_stability_three_good_pairs_are_stable(camera):
+    cam = SynthCamera(**camera)
+    pairs = _wide_three_pairs(cam)
+    st = solve.line_stability(pairs, ("X", "Y", "Z"), cam.width, cam.height)
+    assert len(st) == 3
+    assert all(s.rotation_deg < 1.0 and not s.unstable for s in st), st
+    assert solve.line_warning(pairs, st, cam.width, cam.height) is None
+
+
+def test_stability_bad_third_pair_is_flagged():
+    cam = SynthCamera(**THREE_VP)
+    w, h = cam.width, cam.height
+    for lines, cause in (
+        ([_toward(cam, 2, (0.1 * w, 0.2 * h), 0.6 * h), _toward(cam, 2, (0.9 * w, 0.2 * h), 40)], "short"),
+        ([_toward(cam, 2, (0.5 * w, 0.2 * h), 300), _toward(cam, 2, (0.53 * w, 0.2 * h), 300)], "spread"),
+    ):
+        pairs = _wide_three_pairs(cam)
+        pairs[2] = lines
+        st = solve.line_stability(pairs, ("X", "Y", "Z"), w, h)
+        assert not st[0].unstable and not st[1].unstable, st
+        assert solve.line_warning(pairs, st, w, h) == (2, cause), st
+
+
+def test_stability_parallel_verticals_with_lens_shift():
+    cam = SynthCamera(**LEVEL_SHIFTED)
+    w, h = cam.width, cam.height
+    x_pair, _, z_pair = _wide_three_pairs(cam)
+    for focal in ({"focal_px": cam.f}, {"fallback_focal_px": cam.f}):
+        st = solve.line_stability([x_pair, z_pair], ("X", "Z"), w, h, **focal)
+        assert all(not s.unstable for s in st), (focal, st)
+        # short verticals side by side: a two-pixel nudge swaps the lens shift for a tilt
+        close = [((0.5 * w, 0.3 * h), (0.5 * w, 0.5 * h)), ((0.55 * w, 0.3 * h), (0.55 * w, 0.5 * h))]
+        st = solve.line_stability([x_pair, close], ("X", "Z"), w, h, **focal)
+        assert solve.line_warning([x_pair, close], st, w, h) == (1, "spread"), (focal, st)

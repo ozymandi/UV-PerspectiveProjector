@@ -169,6 +169,25 @@ class PP_GGT_lines(bpy.types.GizmoGroup):
 # ---------------------------------------------------------------- line drawing
 
 
+DASH_PX, GAP_PX = 8.0, 6.0
+
+
+def dashed(segments, dash=DASH_PX, gap=GAP_PX):
+    """Split region-pixel segments [(a, b), ...] into dash segments for a LINES batch."""
+    out = []
+    for a, b in segments:
+        a, b = np.array(a, dtype=float), np.array(b, dtype=float)
+        length = float(np.linalg.norm(b - a))
+        if length < 1e-6:
+            continue
+        d = (b - a) / length
+        t = 0.0
+        while t < length:
+            out += [tuple(a + d * t), tuple(a + d * min(t + dash, length))]
+            t += dash + gap
+    return out
+
+
 def _vp_of_pair(pts, diag):
     try:
         return solve.vp_from_lines((pts[0], pts[1]), (pts[2], pts[3]), diag)
@@ -193,10 +212,11 @@ def _draw_lines():
     for pair in range(visible_pairs(props)):
         color = pair_color(props, pair)
         pts = [view.image_to_region(rect, *get_point(context.scene, pair * 4 + k)) for k in range(4)]
-        # the two editable segments
+        # the two editable segments; dashed when they give an unstable camera
         shader.uniform_float("lineWidth", 2.0)
         shader.uniform_float("color", color)
-        batch_for_shader(shader, "LINES", {"pos": pts}).draw(shader)
+        seg = dashed([(pts[0], pts[1]), (pts[2], pts[3])]) if props.weak_pair == pair else pts
+        batch_for_shader(shader, "LINES", {"pos": seg}).draw(shader)
         # thin extensions towards the vanishing point
         vp = _vp_of_pair(pts, float(np.hypot(region.width, region.height)))
         if vp is None:
